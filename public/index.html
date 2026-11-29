@@ -1,0 +1,156 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <title>VasooliVoice</title>
+  <link rel="stylesheet" href="styles.css" />
+  <link rel="stylesheet" href="dashboard.css" />
+</head>
+<body>
+  <!-- ======================= AUTH VIEW ======================= -->
+  <main class="wrap" id="authView">
+    <div class="hero">
+      <div class="logo">💸</div>
+      <h1>VasooliVoice</h1>
+      <p class="tagline">Bolo, aur paisa wapas. Track every due and follow up without the awkwardness.</p>
+    </div>
+
+    <section class="card">
+      <div class="switch" role="tablist">
+        <button role="tab" data-mode="register" class="active">Register business</button>
+        <button role="tab" data-mode="login">Log in</button>
+      </div>
+
+      <form id="registerForm" novalidate>
+        <div class="field">
+          <label for="businessName">Business name</label>
+          <input id="businessName" name="businessName" type="text" placeholder="e.g. Kutch Salt Traders" autocomplete="organization" />
+          <small class="err" data-for="businessName"></small>
+        </div>
+        <div class="field">
+          <label for="ownerName">Your name</label>
+          <input id="ownerName" name="ownerName" type="text" placeholder="e.g. Rakesh Patel" autocomplete="name" />
+          <small class="err" data-for="ownerName"></small>
+        </div>
+        <div class="field">
+          <label for="rPhone">Mobile number</label>
+          <div class="phone"><span>+91</span><input id="rPhone" name="phone" type="tel" inputmode="numeric" maxlength="10" placeholder="98765 43210" autocomplete="tel-national" /></div>
+          <small class="err" data-for="phone"></small>
+        </div>
+        <div class="field">
+          <label>What do you do?</label>
+          <div class="types">
+            <label><input type="radio" name="businessType" value="Trader / Wholesaler" /><span>🧂 Trader / Wholesaler</span></label>
+            <label><input type="radio" name="businessType" value="Content Creator" /><span>🎥 Content Creator</span></label>
+            <label><input type="radio" name="businessType" value="Freelancer / Services" /><span>💼 Freelancer / Services</span></label>
+            <label><input type="radio" name="businessType" value="Shop / Retail" /><span>🏪 Shop / Retail</span></label>
+          </div>
+          <small class="err" data-for="businessType"></small>
+        </div>
+        <div class="field">
+          <label for="city">City <span class="opt">(optional)</span></label>
+          <input id="city" name="city" type="text" placeholder="e.g. Gandhidham" autocomplete="address-level2" />
+        </div>
+        <div class="field">
+          <label for="rPin">Set a 4-digit PIN</label>
+          <input id="rPin" name="pin" type="password" inputmode="numeric" maxlength="4" placeholder="••••" class="pin" autocomplete="new-password" />
+          <small class="err" data-for="pin"></small>
+        </div>
+        <small class="err form-err" data-for="form"></small>
+        <button type="submit" class="primary">Create my account</button>
+      </form>
+
+      <form id="loginForm" novalidate hidden>
+        <div class="field">
+          <label for="lPhone">Mobile number</label>
+          <div class="phone"><span>+91</span><input id="lPhone" name="phone" type="tel" inputmode="numeric" maxlength="10" placeholder="98765 43210" autocomplete="tel-national" /></div>
+        </div>
+        <div class="field">
+          <label for="lPin">PIN</label>
+          <input id="lPin" name="pin" type="password" inputmode="numeric" maxlength="4" placeholder="••••" class="pin" autocomplete="current-password" />
+        </div>
+        <small class="err form-err" data-for="form"></small>
+        <button type="submit" class="primary">Log in</button>
+      </form>
+    </section>
+    <p class="note">Prototype: data is kept in memory and resets when the server restarts.</p>
+  </main>
+
+  <!-- ======================= DASHBOARD VIEW ======================= -->
+  <div id="dashView" hidden>
+    <header class="topbar">
+      <div class="biz"><div class="avatar sm" id="bizAvatar"></div><div><b id="bizName"></b><div class="sub" id="bizSub"></div></div></div>
+      <button id="logout" class="link">Log out</button>
+    </header>
+
+    <main class="dash">
+      <!-- Voice input -->
+      <section class="card voice">
+        <button id="mic" class="mic" aria-label="Tap to speak">🎙️</button>
+        <div class="voice-text">
+          <b id="micTitle">Tap and speak in any language</b>
+          <div class="sub" id="micHint">e.g. “Ramesh ko 5,000 diye, agle Monday tak dega” or “Sunita ne 2,000 lautaye”</div>
+          <div class="sub engine" id="engine"></div>
+        </div>
+      </section>
+      <form id="typeForm" class="typebar">
+        <input id="typeInput" type="text" placeholder="…or type it here" />
+        <button class="dark">Go</button>
+      </form>
+
+      <!-- Confirmation -->
+      <section class="card confirm" id="confirm" hidden>
+        <div class="heard" id="heard"></div>
+        <div class="question" id="question"></div>
+        <div id="entries"></div>
+        <div class="row">
+          <button class="ghost" id="cancelEntry">✕ No, cancel</button>
+          <button class="primary" id="saveEntry">✓ Yes, save</button>
+        </div>
+      </section>
+      <div class="toast" id="toast" hidden></div>
+
+      <!-- Totals -->
+      <section class="tiles">
+        <div class="tile"><div class="tlabel">Given (udhaar)</div><div class="tval" id="tGiven">₹0</div></div>
+        <div class="tile ok"><div class="tlabel">Received back</div><div class="tval" id="tRecv">₹0</div></div>
+        <div class="tile due"><div class="tlabel">To ask for</div><div class="tval" id="tPending">₹0</div></div>
+      </section>
+
+      <!-- Follow-ups by date -->
+      <section class="card">
+        <div class="sec-head"><h2>Follow-ups</h2><span class="sub" id="dateLabel"></span></div>
+        <div class="dates" id="dates"></div>
+        <div id="fuList"></div>
+        <button class="primary" id="followAll" hidden></button>
+      </section>
+
+      <!-- Borrowers -->
+      <section class="card">
+        <div class="sec-head"><h2>Pending by borrower</h2><span class="sub" id="bCount"></span></div>
+        <div id="borrowers"></div>
+      </section>
+    </main>
+  </div>
+
+  <!-- Follow-up queue -->
+  <div class="sheet" id="queue" hidden>
+    <div class="sheet-card">
+      <div class="sheet-head"><h3 id="qTitle">Follow-ups</h3><button class="x" id="qClose">✕</button></div>
+      <div class="sub" id="qMeta"></div>
+      <textarea id="qMsg" rows="6"></textarea>
+      <label class="sub qrow">Phone <input id="qPhone" type="tel" inputmode="numeric" maxlength="10" placeholder="10-digit mobile (optional)" /></label>
+      <label class="sub qrow">Next reminder <input id="qNext" type="date" /></label>
+      <div class="row">
+        <button class="ghost" id="qSkip">Skip</button>
+        <button class="wa" id="qSend">📲 Send on WhatsApp</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="app.js"></script>
+  <script src="voice.js"></script>
+  <script src="dashboard.js"></script>
+</body>
+</html>
