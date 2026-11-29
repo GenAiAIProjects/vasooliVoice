@@ -3,6 +3,12 @@
 **Bolo, aur paisa wapas.** A voice-first udhaar (credit) tracker and follow-up assistant for Indian small businesses:
 salt traders, kirana shops, freelancers and content creators who get paid in parts and have to keep chasing payments.
 
+| 🌐 **Live app** | 🎬 **Demo video** | 📄 **Pitch deck** |
+|---|---|---|
+| [vasoolivoice.onrender.com](https://vasoolivoice.onrender.com/) | [youtu.be/58JOWS1JDpE](https://youtu.be/58JOWS1JDpE) | [Google Drive (PDF)](https://drive.google.com/file/d/1nHL74YNZRpY7vCORPjV_qrJqk_Istlo5/view?usp=sharing) |
+
+> The live app is on Render's free tier: if nobody has used it for 15 minutes, the first load takes about a minute to wake up. Data is in memory, so it resets when the app sleeps.
+
 Speak in your own language: *"Ramesh ko 5,000 diye, agle Monday tak dega"* or *"सुनीता ने 2000 लौटाए"*.
 VasooliVoice works out who the borrower is, adds to or deducts from their balance, **asks you to confirm**, and then
 reminds you who to follow up with each day. One tap sends a polite WhatsApp reminder in the borrower's language.

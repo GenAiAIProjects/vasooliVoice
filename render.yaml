@@ -1,0 +1,31 @@
+# One-click deploy on Render (free tier): https://render.com
+# Render builds the Dockerfile and serves it over HTTPS (needed for the microphone).
+# Keys are optional: without them the app runs in zero-key mode (browser speech + offline parser).
+# Keys marked `sync: false` are entered in the Render dashboard and are never stored in this repo.
+services:
+  - type: web
+    name: vasoolivoice
+    runtime: docker
+    plan: free
+    healthCheckPath: /api/config
+    envVars:
+      - key: STT_PROVIDER
+        value: auto
+      - key: SARVAM_API_KEY
+        sync: false
+      - key: LLM_PROVIDER
+        value: auto
+      - key: LLM_BASE_URL
+        value: https://api.sarvam.ai/v1
+      - key: LLM_API_KEY
+        sync: false
+      - key: LLM_MODEL
+        value: sarvam-105b-conversations
+      - key: LLM_FALLBACK_MODELS
+        value: sarvam-105b
+      - key: LLM_JSON_MODE
+        value: json_object
+      - key: LLM_LABEL
+        value: Sarvam
+      - key: LOG_ACTIVITY
+        value: "on"
