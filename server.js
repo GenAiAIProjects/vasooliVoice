@@ -3,6 +3,7 @@ import crypto from "node:crypto";
 import { understandLocal, draftLocal } from "./parser.js";
 import { llm } from "./providers/llm.js"; // pluggable: Claude / any OpenAI-compatible API / offline
 import { stt } from "./providers/stt.js"; // pluggable: Wispr / Sarvam / Whisper-compatible / browser
+import { tts } from "./providers/tts.js"; // pluggable: Sarvam voices / browser voices
 
 const PORT = process.env.PORT || 3000;
 
@@ -119,9 +120,23 @@ app.get("/api/config", (_req, res) =>
   res.json({
     stt: { enabled: stt.enabled, provider: stt.provider, label: stt.label, maxSeconds: stt.maxSeconds },
     llm: { enabled: llm.enabled, provider: llm.provider, label: llm.label },
+    tts: { enabled: tts.enabled, provider: tts.provider, label: tts.label },
   })
 );
 app.get("/api/ledger", auth, (req, res) => res.json(ledgerView(req.biz)));
+
+// Read text aloud in the language it is written in (confirmations, reminders)
+app.post("/api/speak", auth, async (req, res) => {
+  const start = Date.now();
+  try {
+    const out = await tts.speak({ text: req.body.text, language: req.body.language });
+    log(`🔊 VOICE   [${tts.label}] ${secs(start)} · lang=${out.code}${out.note ? ` (${out.note})` : ""} → "${clip(String(req.body.text || ""), 80)}"`);
+    res.json(out);
+  } catch (err) {
+    log(`🔊 VOICE   [${tts.label}] ❌ ${err.message}`);
+    fail(res, err);
+  }
+});
 
 // 1) Speech -> text with the configured provider (borrower names passed as spelling hints)
 app.post("/api/transcribe", auth, async (req, res) => {
@@ -362,5 +377,6 @@ app.listen(PORT, () => {
   console.log(`VasooliVoice running at http://localhost:${PORT}`);
   console.log(`  Speech-to-text: ${stt.label}`);
   console.log(`  Understanding:  ${llm.label}`);
+  console.log(`  Voice replies:  ${tts.label}`);
   console.log("  Data is in memory and resets on restart.");
 });
