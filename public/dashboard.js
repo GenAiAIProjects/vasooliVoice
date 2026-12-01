@@ -5,7 +5,7 @@ window.Dashboard = (() => {
   let selectedDate = "";
   let proposal = null; // what the AI understood, waiting for the user's yes/no
 
-  const TTS_LANG = { Hindi: "hi-IN", Hinglish: "hi-IN", English: "en-IN", Gujarati: "gu-IN", Marathi: "mr-IN", Tamil: "ta-IN", Telugu: "te-IN", Kannada: "kn-IN", Bengali: "bn-IN", Punjabi: "pa-IN", Malayalam: "ml-IN" };
+  const TTS_LANG = { Hindi: "hi-IN", Hinglish: "hi-IN", English: "en-IN", Gujarati: "gu-IN", Marathi: "mr-IN", Tamil: "ta-IN", Telugu: "te-IN", Kannada: "kn-IN", Bengali: "bn-IN", Punjabi: "pa-IN", Malayalam: "ml-IN", Odia: "or-IN", Marwari: "hi-IN", Rajasthani: "hi-IN", Bhojpuri: "hi-IN" };
   const addDays = (date, n) => { const d = new Date(date + "T00:00:00Z"); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); };
   const daysBetween = (a, b) => Math.round((Date.parse(b) - Date.parse(a)) / 86400000);
   const niceDate = (d) => new Date(d + "T00:00:00").toLocaleDateString("en-IN", { day: "numeric", month: "short" });
@@ -19,10 +19,32 @@ window.Dashboard = (() => {
     $("#bizSub").textContent = `${biz.ownerName} · ${biz.businessType}`;
     config = await api("/api/config").catch(() => config);
     $("#engine").textContent =
-      `🎧 Speech: ${config.stt.label}${config.stt.enabled ? " ✓" : ""} · 🧠 AI: ${config.llm.label}${config.llm.enabled ? " ✓" : ""}`;
+      `🎧 Speech: ${config.stt.label}${config.stt.enabled ? " ✓" : ""} · 🧠 AI: ${config.llm.label}${config.llm.enabled ? " ✓" : ""}` +
+      ` · 🔊 Voice: ${config.tts?.label || "browser voices"}${config.tts?.enabled ? " ✓" : ""}` +
+      ` · 💳 Payments: ${config.payments?.enabled ? config.payments.label + " ✓" : "Stripe key not set"}`;
     ledger = await api("/api/ledger");
     selectedDate = ledger.today;
     render();
+    if (config.payments?.enabled) watchPayments();
+  }
+
+  // When borrowers pay through their Stripe link, the server records it; refresh the dashboard and say so.
+  let paymentTimer = null;
+  function watchPayments() {
+    clearInterval(paymentTimer);
+    paymentTimer = setInterval(async () => {
+      if (!$("#queue").hidden || !$("#confirm").hidden) return; // don't disturb while the user is busy
+      try {
+        const before = new Map(ledger.borrowers.map((b) => [b.id, b.received]));
+        const fresh = await api("/api/payments/sync", "POST");
+        const paid = fresh.borrowers.filter((b) => b.received > (before.get(b.id) ?? b.received));
+        ledger = fresh;
+        if (paid.length) {
+          render();
+          toast(`💳 ${paid.map((b) => `${b.name} paid ${inr(b.received - before.get(b.id))}`).join(", ")} via Stripe ✓`);
+        }
+      } catch {}
+    }, 15000);
   }
 
   // ================= Render =================
@@ -228,13 +250,44 @@ window.Dashboard = (() => {
     }
   });
 
-  function speak(text, language) {
-    if (!text || !("speechSynthesis" in window)) return;
-    speechSynthesis.cancel();
+  // Speak in the language the text is written in.
+  // 1) Server voice (Sarvam, 11 Indian languages) when a key is set; 2) else the browser's own voices.
+  let currentAudio = null;
+  async function speak(text, language) {
+    if (!text) return;
+    if (currentAudio) { currentAudio.pause(); currentAudio = null; }
+    if ("speechSynthesis" in window) speechSynthesis.cancel();
+    if (config.tts?.enabled) {
+      try {
+        const r = await api("/api/speak", "POST", { text, language });
+        currentAudio = new Audio(`data:${r.mime};base64,${r.audio}`);
+        await currentAudio.play();
+        return;
+      } catch (err) {
+        console.warn("Server voice failed, using browser voice:", err.message);
+      }
+    }
+    browserSpeak(text, language);
+  }
+
+  // Same idea as the server: the script of the text decides the language; the name breaks ties.
+  const SCRIPT_LANG = [
+    [/[ঀ-৿]/, "bn-IN"], [/[਀-੿]/, "pa-IN"], [/[઀-૿]/, "gu-IN"], [/[଀-୿]/, "or-IN"],
+    [/[஀-௿]/, "ta-IN"], [/[ఀ-౿]/, "te-IN"], [/[ಀ-೿]/, "kn-IN"], [/[ഀ-ൿ]/, "ml-IN"],
+    [/[ऀ-ॿ]/, "hi-IN"],
+  ];
+  function voiceLang(text, language) {
+    const byName = TTS_LANG[language] || "";
+    const s = SCRIPT_LANG.find(([re]) => re.test(text));
+    if (s) return s[1] === "hi-IN" && byName === "mr-IN" ? "mr-IN" : s[1];
+    return byName || "en-IN";
+  }
+  function browserSpeak(text, language) {
+    if (!("speechSynthesis" in window)) return;
     const u = new SpeechSynthesisUtterance(text);
-    u.lang = TTS_LANG[language] || "hi-IN";
-    const v = speechSynthesis.getVoices().find((x) => x.lang.replace("_", "-").startsWith(u.lang.slice(0, 2)));
-    if (v) u.voice = v;
+    u.lang = voiceLang(text, language);
+    const v = speechSynthesis.getVoices().find((x) => x.lang.replace("_", "-").toLowerCase().startsWith(u.lang.slice(0, 2).toLowerCase()));
+    if (v) u.voice = v; // no voice for this language on this computer: the browser uses its default
     speechSynthesis.speak(u);
   }
 
@@ -265,7 +318,7 @@ window.Dashboard = (() => {
       const { messages } = await api("/api/followups/draft", "POST", { ids });
       for (const m of messages) {
         const q = queue.find((x) => x.borrower.id === m.borrower_id);
-        if (q) { q.message = m.message; q.tone = m.tone; }
+        if (q) { q.message = m.message; q.tone = m.tone; q.payUrl = m.payUrl; }
       }
     } catch (err) {
       toast(err.message, true);
@@ -283,9 +336,10 @@ window.Dashboard = (() => {
       if (sent) toast(`✓ ${sent} reminder${sent > 1 ? "s" : ""} sent`);
       return;
     }
-    const { borrower: b, message, tone } = queue[qi];
+    const { borrower: b, message, tone, payUrl } = queue[qi];
     $("#qTitle").textContent = `${b.name} · ${inr(b.pending)}`;
-    $("#qMeta").textContent = `${qi + 1} of ${queue.length}${tone ? " · tone: " + tone : ""} · ${b.followups.length} reminder${b.followups.length === 1 ? "" : "s"} sent before`;
+    $("#qMeta").textContent = `${qi + 1} of ${queue.length}${tone ? " · tone: " + tone : ""} · ${b.followups.length} reminder${b.followups.length === 1 ? "" : "s"} sent before` +
+      (payUrl ? " · 💳 Stripe payment link included" : config.payments?.enabled ? " · ⚠️ payment link could not be created" : " · Stripe key not set: no payment link");
     $("#qMsg").value = message;
     $("#qPhone").value = b.phone || "";
     $("#qNext").value = addDays(ledger.today, 3);

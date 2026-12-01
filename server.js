@@ -3,10 +3,33 @@ import crypto from "node:crypto";
 import { understandLocal, draftLocal } from "./parser.js";
 import { llm } from "./providers/llm.js"; // pluggable: Claude / any OpenAI-compatible API / offline
 import { stt } from "./providers/stt.js"; // pluggable: Wispr / Sarvam / Whisper-compatible / browser
+import { tts, pickVoiceLanguage } from "./providers/tts.js"; // pluggable: Sarvam voices / browser voices
+import { payments } from "./providers/payments.js"; // Stripe payment links in reminders (optional)
 
 const PORT = process.env.PORT || 3000;
 
 const app = express();
+
+// Stripe webhook needs the RAW body to verify its signature, so it is registered before the JSON parser.
+app.post("/api/stripe/webhook", express.raw({ type: "application/json" }), (req, res) => {
+  try {
+    const event = payments.parseWebhook(req.body, req.headers["stripe-signature"]);
+    if (event.type === "checkout.session.completed") {
+      const s = event.data.object;
+      const md = s.metadata || {};
+      const biz = [...businesses.values()].find((x) => x.id === md.biz_id);
+      const b = biz && ledgerOf(biz).borrowers.find((x) => x.id === md.borrower_id);
+      if (b && (s.payment_status === "paid" || s.payment_status === "no_payment_required")) {
+        recordStripePayment(biz, b, { id: s.id, amount: (s.amount_total || 0) / 100, currency: s.currency }, "webhook");
+      }
+    }
+    res.json({ received: true });
+  } catch (err) {
+    console.warn("Stripe webhook rejected:", err.message);
+    res.status(400).json({ error: err.message });
+  }
+});
+
 app.use(express.json({ limit: "30mb" })); // audio arrives as base64 WAV
 app.use(express.static("public"));
 
@@ -119,9 +142,24 @@ app.get("/api/config", (_req, res) =>
   res.json({
     stt: { enabled: stt.enabled, provider: stt.provider, label: stt.label, maxSeconds: stt.maxSeconds },
     llm: { enabled: llm.enabled, provider: llm.provider, label: llm.label },
+    tts: { enabled: tts.enabled, provider: tts.provider, label: tts.label },
+    payments: { enabled: payments.enabled, provider: payments.provider, label: payments.label, testMode: payments.testMode },
   })
 );
 app.get("/api/ledger", auth, (req, res) => res.json(ledgerView(req.biz)));
+
+// Read text aloud in the language it is written in (confirmations, reminders)
+app.post("/api/speak", auth, async (req, res) => {
+  const start = Date.now();
+  try {
+    const out = await tts.speak({ text: req.body.text, language: req.body.language });
+    log(`🔊 VOICE   [${tts.label}] ${secs(start)} · lang=${out.code}${out.note ? ` (${out.note})` : ""} → "${clip(String(req.body.text || ""), 80)}"`);
+    res.json(out);
+  } catch (err) {
+    log(`🔊 VOICE   [${tts.label}] ❌ ${err.message}`);
+    fail(res, err);
+  }
+});
 
 // 1) Speech -> text with the configured provider (borrower names passed as spelling hints)
 app.post("/api/transcribe", auth, async (req, res) => {
@@ -263,6 +301,7 @@ app.post("/api/entries", auth, (req, res) => {
       ledger.borrowers.push(b);
     }
     if (e.phone && cleanPhone(e.phone).length === 10) b.phone = cleanPhone(e.phone);
+    if (req.body.language) b.language = req.body.language; // messages follow the language you last used about this person
     b.transactions.push({ id: id(), type: e.type, amount, date: t, note: e.note || "", source: req.body.text || "" });
     log(`✅ SAVED   ${b.name} ${e.type === "given" ? "GAVE" : "RECEIVED"} ₹${amount.toLocaleString("en-IN")} → still to ask ₹${Math.max(0, borrowerView(b).pending).toLocaleString("en-IN")}`);
 
@@ -313,41 +352,76 @@ app.post("/api/followups/draft", auth, async (req, res) => {
         first_given_on: b.transactions.find((x) => x.type === "given")?.date,
         last_payment: b.transactions.filter((x) => x.type === "received").at(-1) || null,
         reminders_already_sent: b.followups.length,
+        tone: b.followups.length === 0 ? "gentle" : b.followups.length < 3 ? "firm" : "final",
         follow_up_was_due: b.nextFollowUp,
       }));
     if (!list.length) return res.json({ messages: [] });
 
-    if (!llm.enabled) {
-      log(`💬 REMINDERS [templates] ${list.length} drafted for: ${list.map((b) => b.name).join(", ")}`);
-      return res.json(draftLocal(list, req.biz));
-    }
+    // A Stripe payment link per borrower for the exact amount pending (made in parallel with the drafting)
+    const linksPromise = Promise.all(list.map(async (x) => {
+      const b = ledgerOf(req.biz).borrowers.find((y) => y.id === x.borrower_id);
+      return [x.borrower_id, await ensurePayLink(req.biz, b).catch((err) => { console.warn(`Stripe link for ${b.name} failed:`, err.message); return null; })];
+    }));
+
     const start = Date.now();
-    let engine = "AI";
-    const out = await llm.complete({
-      name: "reminders",
-      system: `You write WhatsApp payment reminders for an Indian small business owner. Goal: get paid AND keep the relationship.
-Warm, respectful Indian business etiquette ("Namaste ji", "bhai", "Hi"), never rude, no threats. Under 60 words. One clear ask.
-Write in the borrower's language (Hindi/Gujarati/etc. in native script; Hinglish = Hindi in Latin script).
-Tone: gentle for 0 reminders sent, firm after 1-2 (mention the earlier reminders), final after 3+ (politely ask for a fixed date).`,
-      prompt: `Today: ${t}. From: ${req.biz.ownerName}, ${req.biz.businessName}.
-Write one reminder for each borrower: ${JSON.stringify(list)}`,
-      schema: DRAFT_SCHEMA,
-    }).catch((err) => {
-      console.warn("LLM failed, using reminder templates:", err.message);
-      engine = "templates (AI failed)";
-      return draftLocal(list, req.biz);
-    });
-    const via = engine === "AI" ? `${llm.label.split(" (")[0]} · ${llm.lastModel}` : engine;
-    log(`💬 REMINDERS [${via}] ${secs(start)} · ${list.length} drafted\n` +
-      (out.messages || []).map((m) => `      → ${list.find((b) => b.borrower_id === m.borrower_id)?.name || "?"} [${m.tone}]: "${clip(m.message.replace(/\s+/g, " "), 100)}"`).join("\n"));
+    let engine = llm.enabled ? "AI" : "templates";
+    // One AI request PER borrower (in parallel): batching lets one borrower's language bleed into another's.
+    const drafted = !llm.enabled ? draftLocal(list, req.biz).messages : await Promise.all(list.map((x) => draftOne(req.biz, x, t)));
+    if (llm.enabled && drafted.some((m) => m.via !== "AI")) engine = "AI + templates";
+    const out = { messages: drafted };
     // Any borrower the model skipped gets a template message
     const got = new Set((out.messages || []).map((m) => m.borrower_id));
     const missing = list.filter((b) => !got.has(b.borrower_id));
-    res.json({ messages: [...(out.messages || []), ...draftLocal(missing, req.biz).messages] });
+    const links = new Map(await linksPromise);
+    const messages = [...(out.messages || []), ...draftLocal(missing, req.biz).messages].map((m) => {
+      const link = links.get(m.borrower_id);
+      const info = list.find((b) => b.borrower_id === m.borrower_id);
+      const text = String(m.message).replace(/https?:\/\/\S+/g, "").trim(); // never trust a model-written URL
+      return { ...m, tone: info?.tone || m.tone, message: link ? `${text}\n\n${payLabel(text, info?.language)} ${link.url}` : text, payUrl: link?.url || "" };
+    });
+    const via = engine === "AI" ? `${llm.label.split(" (")[0]} · ${llm.lastModel}` : engine;
+    log(`💬 REMINDERS [${via}] ${secs(start)} · ${list.length} drafted${payments.enabled ? " · 💳 Stripe links attached" : ""}\n` +
+      messages.map((m) => `      → ${list.find((b) => b.borrower_id === m.borrower_id)?.name || "?"} [${m.tone}]: "${clip(m.message.replace(/\s+/g, " "), 120)}"`).join("\n"));
+    res.json({ messages });
   } catch (err) {
     fail(res, err);
   }
 });
+
+/** Is `text` in the expected language's script? (Latin-script languages like English/Hinglish always pass.) */
+function inExpectedScript(text, language) {
+  const expected = pickVoiceLanguage("", language).code; // from the language name alone
+  if (expected === "en-IN" || String(language).toLowerCase() === "hinglish") return true;
+  return pickVoiceLanguage(text, language).code === expected;
+}
+
+/** Draft ONE borrower's reminder in their language; verify the script, retry once, else use a template. */
+async function draftOne(biz, x, t) {
+  const system = `You write ONE WhatsApp payment reminder for an Indian small business owner. Goal: get paid AND keep the relationship.
+Warm, respectful Indian business etiquette, never rude, no threats. Under 60 words. One clear ask.
+LANGUAGE: write it ONLY in ${x.language}${String(x.language).toLowerCase() === "hinglish" ? " (Hindi written in Latin letters)" : ", in its own native script"}.
+Do not mix scripts, and do not translate to any other language.
+${payments.enabled
+  ? "Do NOT include any link or URL: a secure payment link is added automatically after your text, so you may say the link is below."
+  : "Do NOT mention any link or URL. Ask them to pay the owner in their usual way (UPI, cash, bank)."}
+Tone "${x.tone}": gentle = friendly first reminder; firm = mention the earlier reminders, ask to pay this week; final = politely ask for a
+fixed payment date. ${x.reminders_already_sent > 0 ? `${x.reminders_already_sent} reminder(s) were sent before.` : "This is the FIRST reminder: do not mention earlier reminders."}
+Never invent dates, amounts or a number of reminders that are not given.`;
+  const prompt = `Today: ${t}. From: ${biz.ownerName}, ${biz.businessName}. To: ${x.name}. Amount pending: ₹${Math.round(x.pending)}.
+Write the reminder now, in ${x.language}.`;
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    try {
+      const out = await llm.complete({ name: "reminder", system: attempt === 1 ? system : `${system}\nIMPORTANT: your previous answer was in the wrong language. Write in ${x.language} ONLY.`, prompt, schema: DRAFT_SCHEMA });
+      const m = (out.messages || [])[0];
+      if (m?.message && inExpectedScript(m.message, x.language)) return { borrower_id: x.borrower_id, message: m.message, tone: x.tone, via: "AI" };
+      console.warn(`Reminder for ${x.name} not in ${x.language} (attempt ${attempt})`);
+    } catch (err) {
+      console.warn(`Reminder AI for ${x.name} failed:`, err.message);
+      break;
+    }
+  }
+  return { ...draftLocal([x], biz).messages[0], via: "template" };
+}
 
 // 5) Mark a follow-up as sent and set the next reminder date
 app.post("/api/borrowers/:id/followups", auth, (req, res) => {
@@ -358,9 +432,82 @@ app.post("/api/borrowers/:id/followups", auth, (req, res) => {
   res.json(ledgerView(req.biz));
 });
 
+// ================= Stripe payments =================
+// "Pay" label in the message's own language, placed before the link
+const PAY_LABEL = {
+  "hi-IN": "भुगतान करें:", "mr-IN": "पैसे भरा:", "gu-IN": "ચુકવણી કરો:", "ta-IN": "பணம் செலுத்த:", "te-IN": "చెల్లించండి:",
+  "kn-IN": "ಪಾವತಿಸಿ:", "ml-IN": "പണമടയ്ക്കാൻ:", "bn-IN": "পেমেন্ট করুন:", "pa-IN": "ਭੁਗਤਾਨ ਕਰੋ:", "od-IN": "ଦେୟ ଦିଅନ୍ତୁ:", "en-IN": "Pay securely:",
+};
+function payLabel(text, language) {
+  const { code } = pickVoiceLanguage(text, language);
+  if (code === "hi-IN" && !/[ऀ-ॿ]/.test(text)) return "💳 Payment link:"; // Hinglish in Latin letters
+  return `💳 ${PAY_LABEL[code] || PAY_LABEL["en-IN"]}`;
+}
+
+/** A single-use Stripe Payment Link for this borrower's current pending amount (reused while the amount is unchanged). */
+async function ensurePayLink(biz, b) {
+  if (!payments.enabled || !b) return null;
+  const pending = Math.round(borrowerView(b).pending);
+  if (pending <= 0) {
+    if (b.payLink) { await payments.deactivate(b.payLink.id); b.payLink = null; }
+    return null;
+  }
+  if (b.payLink?.amount === pending) return b.payLink;
+  if (b.payLink) await payments.deactivate(b.payLink.id); // amount changed: switch the old link off
+  const start = Date.now();
+  const link = await payments.createLink({ amount: pending, borrowerName: b.name, businessName: biz.businessName, bizId: biz.id, borrowerId: b.id });
+  b.payLink = { ...link, amount: pending, createdAt: new Date().toISOString() };
+  log(`💳 LINK    ${b.name} ₹${pending.toLocaleString("en-IN")} → ${link.url} · ${secs(start)}`);
+  return b.payLink;
+}
+
+/** A borrower paid through Stripe: record it once, update the balance and the follow-ups. */
+function recordStripePayment(biz, b, payment, via) {
+  b.stripePayments ||= [];
+  if (b.stripePayments.includes(payment.id)) return false;
+  b.stripePayments.push(payment.id);
+  const amount = Math.round(payment.amount);
+  b.transactions.push({ id: id(), type: "received", amount, date: today(), note: "Paid via Stripe", source: `stripe:${payment.id}` });
+  const pending = borrowerView(b).pending;
+  if (pending <= 0) b.nextFollowUp = "";
+  if (b.payLink) { payments.deactivate(b.payLink.id); b.payLink = null; } // single-use; a new link is made for any remaining balance
+  log(`💳 PAID    ${b.name} paid ₹${amount.toLocaleString("en-IN")} via Stripe (${via}) → still to ask ₹${Math.max(0, pending).toLocaleString("en-IN")}${pending <= 0 ? " · follow-ups stopped ✓" : ""}`);
+  return true;
+}
+
+/** Ask Stripe whether any open link was paid (works without webhooks, e.g. on localhost). */
+async function syncPayments(biz) {
+  let found = 0;
+  for (const b of ledgerOf(biz).borrowers.filter((x) => x.payLink)) {
+    try {
+      for (const p of await payments.completedPayments(b.payLink.id)) if (recordStripePayment(biz, b, p, "sync")) found++;
+    } catch (err) {
+      console.warn(`Stripe sync for ${b.name} failed:`, err.message);
+    }
+  }
+  return found;
+}
+
+app.post("/api/payments/sync", auth, async (req, res) => {
+  try {
+    const found = payments.enabled ? await syncPayments(req.biz) : 0;
+    res.json({ found, ...ledgerView(req.biz) });
+  } catch (err) {
+    fail(res, err);
+  }
+});
+
+if (payments.enabled) {
+  setInterval(async () => {
+    for (const biz of businesses.values()) await syncPayments(biz).catch(() => {});
+  }, 30 * 1000).unref();
+}
+
 app.listen(PORT, () => {
   console.log(`VasooliVoice running at http://localhost:${PORT}`);
   console.log(`  Speech-to-text: ${stt.label}`);
   console.log(`  Understanding:  ${llm.label}`);
+  console.log(`  Voice replies:  ${tts.label}`);
+  console.log(`  Payments:       ${payments.label}${payments.enabled ? (payments.webhookEnabled ? " · webhook + 30s sync" : " · 30s sync (no webhook secret)") : ""}`);
   console.log("  Data is in memory and resets on restart.");
 });
