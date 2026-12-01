@@ -20,10 +20,31 @@ window.Dashboard = (() => {
     config = await api("/api/config").catch(() => config);
     $("#engine").textContent =
       `🎧 Speech: ${config.stt.label}${config.stt.enabled ? " ✓" : ""} · 🧠 AI: ${config.llm.label}${config.llm.enabled ? " ✓" : ""}` +
-      ` · 🔊 Voice: ${config.tts?.label || "browser voices"}${config.tts?.enabled ? " ✓" : ""}`;
+      ` · 🔊 Voice: ${config.tts?.label || "browser voices"}${config.tts?.enabled ? " ✓" : ""}` +
+      ` · 💳 Payments: ${config.payments?.enabled ? config.payments.label + " ✓" : "Stripe key not set"}`;
     ledger = await api("/api/ledger");
     selectedDate = ledger.today;
     render();
+    if (config.payments?.enabled) watchPayments();
+  }
+
+  // When borrowers pay through their Stripe link, the server records it; refresh the dashboard and say so.
+  let paymentTimer = null;
+  function watchPayments() {
+    clearInterval(paymentTimer);
+    paymentTimer = setInterval(async () => {
+      if (!$("#queue").hidden || !$("#confirm").hidden) return; // don't disturb while the user is busy
+      try {
+        const before = new Map(ledger.borrowers.map((b) => [b.id, b.received]));
+        const fresh = await api("/api/payments/sync", "POST");
+        const paid = fresh.borrowers.filter((b) => b.received > (before.get(b.id) ?? b.received));
+        ledger = fresh;
+        if (paid.length) {
+          render();
+          toast(`💳 ${paid.map((b) => `${b.name} paid ${inr(b.received - before.get(b.id))}`).join(", ")} via Stripe ✓`);
+        }
+      } catch {}
+    }, 15000);
   }
 
   // ================= Render =================
@@ -297,7 +318,7 @@ window.Dashboard = (() => {
       const { messages } = await api("/api/followups/draft", "POST", { ids });
       for (const m of messages) {
         const q = queue.find((x) => x.borrower.id === m.borrower_id);
-        if (q) { q.message = m.message; q.tone = m.tone; }
+        if (q) { q.message = m.message; q.tone = m.tone; q.payUrl = m.payUrl; }
       }
     } catch (err) {
       toast(err.message, true);
@@ -315,9 +336,10 @@ window.Dashboard = (() => {
       if (sent) toast(`✓ ${sent} reminder${sent > 1 ? "s" : ""} sent`);
       return;
     }
-    const { borrower: b, message, tone } = queue[qi];
+    const { borrower: b, message, tone, payUrl } = queue[qi];
     $("#qTitle").textContent = `${b.name} · ${inr(b.pending)}`;
-    $("#qMeta").textContent = `${qi + 1} of ${queue.length}${tone ? " · tone: " + tone : ""} · ${b.followups.length} reminder${b.followups.length === 1 ? "" : "s"} sent before`;
+    $("#qMeta").textContent = `${qi + 1} of ${queue.length}${tone ? " · tone: " + tone : ""} · ${b.followups.length} reminder${b.followups.length === 1 ? "" : "s"} sent before` +
+      (payUrl ? " · 💳 Stripe payment link included" : config.payments?.enabled ? " · ⚠️ payment link could not be created" : " · Stripe key not set: no payment link");
     $("#qMsg").value = message;
     $("#qPhone").value = b.phone || "";
     $("#qNext").value = addDays(ledger.today, 3);

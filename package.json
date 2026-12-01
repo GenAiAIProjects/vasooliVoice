@@ -5,13 +5,16 @@
   "description": "VasooliVoice - a voice-first payment follow-up assistant for Indian small businesses and creators who get paid in parts.",
   "type": "module",
   "main": "server.js",
-  "engines": { "node": ">=22" },
+  "engines": {
+    "node": ">=22"
+  },
   "scripts": {
     "start": "node --env-file-if-exists=.env server.js",
     "dev": "node --watch --env-file-if-exists=.env server.js"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.14.0",
-    "express": "^4.21.2"
+    "express": "^4.21.2",
+    "stripe": "^23.2.0"
   }
 }
